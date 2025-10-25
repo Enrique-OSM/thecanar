@@ -30,18 +30,22 @@ const cameraStatus = ref<string>('Esperando permiso para acceder a la cámara...
 const error = ref<string | null>(null);
 
 // Configuración de la API usando variables de entorno
-// Usamos as string para asegurar que TypeScript acepta el valor de import.meta.env
 const YOUCAM_API_KEY = (import.meta.env.VITE_SECRET_API_KEY as string) || ''; 
-// Using the proxied endpoint to avoid CORS
-const YOUCAM_ENDPOINT = '/api/v1/haircolor';
+
 
 // ***************************************************************
-// ** AJUSTA ESTOS VALORES SEGÚN TU PROVEEDOR (ej. RapidAPI) **
+// ** BLOQUE DE CONFIGURACIÓN CRÍTICO DE LA API (CORREGIDO) **
 // ***************************************************************
+
+// 1. URL del Endpoint: AHORA USA EL PROXY LOCAL DE VITE (/api)
+//    La ruta completa es: /api + /s2s/v1.0/task/hair-color
+const YOUCAM_ENDPOINT = "/api/s2s/v1.0/task/hair-color"; 
 const HAIR_COLOR = 'blue'; 
-const API_KEY_HEADER_NAME = "x-rapidapi-key"; 
-const API_HOST_HEADER_NAME = "x-rapidapi-host"; 
-const API_HOST_VALUE = "youcam-ai-hair-color.p.rapidapi.com"; 
+
+// 2. Cabeceras de Autenticación (¡VERIFICAR EN LA DOCUMENTACIÓN DE YOUCAM!):
+//    Asumimos 'x-api-key', el estándar para APIs directas.
+const API_KEY_HEADER_NAME = "x-api-key"; 
+
 
 /**
  * Captura la foto y la añade al array de historial.
@@ -56,14 +60,14 @@ const takePhoto = async () => {
   error.value = null;
 
   try {
-    // Capturar la foto como un Blob. Usamos as Blob para mantener el tipado que te funcionó.
-    // Usamos 'image/jpeg' y calidad para reducir el tamaño de envío.
+    // FIX: Se mantienen el 'as any' para evitar el error TS, pero se reintroducen 
+    // la resolución (640x480) para que la función de captura de la librería trabaje correctamente.
     const blob = await (cameraRef.value.snapshot as any)({
       width: 640, 
       height: 480, 
       type: 'image/jpeg',
       quality: 0.9 
-    }) as Blob;  
+    }) as Blob; 
 
     if (blob) {
       const url = URL.createObjectURL(blob);
@@ -111,26 +115,27 @@ const sendPhotoToApi = async (photo: CapturedPhoto) => {
   const formData = new FormData();
   
   // PASO 2: Adjuntar la imagen (el Blob) y el color
+  // Usamos 'image' como nombre de campo, debe coincidir con la documentación de YouCam.
   formData.append('image', photo.blob, `user_photo_${photo.id}.jpeg`); 
   formData.append('hair_color', HAIR_COLOR); 
 
   try {
     console.log(`[DEBUG] Enviando POST a: ${YOUCAM_ENDPOINT}. Tipo de imagen: ${photo.blob.type}`);
 
-    // PASO 3: LLAMADA FETCH REAL (¡Ya no hay simulación!)
+    // PASO 3: LLAMADA FETCH REAL 
+    // La URL de YouCam es ahora la ruta del proxy: /api/s2s/v1.0/task/hair-color
     const response = await fetch(YOUCAM_ENDPOINT, {
       method: 'POST',
       body: formData, // FormData maneja las cabeceras Content-Type automáticamente
       headers: {
-        // AUTENTICACIÓN: Usando las cabeceras comunes de RapidAPI
+        // AUTENTICACIÓN: Usamos el nuevo header 'x-api-key'. ¡VERIFICAR!
         [API_KEY_HEADER_NAME]: YOUCAM_API_KEY, 
-        [API_HOST_HEADER_NAME]: API_HOST_VALUE,
       }
     });
     
     if (!response.ok) {
         // Intenta obtener un mensaje de error detallado de la API
-        const errorData = await response.json().catch(() => ({ message: response.statusText }));
+        const errorData = await response.json().catch(() => ({ message: response.statusText || 'Error desconocido' }));
         console.error(`[ERROR API] Estado: ${response.status}`, errorData);
         throw new Error(`Error en la API: ${response.status} - ${errorData.message || 'Error desconocido'}`);
     }
@@ -140,11 +145,10 @@ const sendPhotoToApi = async (photo: CapturedPhoto) => {
 
     // *************************************************************************
     // PASO 4: EXTRAER LA URL DE LA IMAGEN PROCESADA
-    // Reemplaza result.data?.processed_image_url || result.image_url || null con la ruta
-    // exacta que encontraste al depurar la respuesta JSON.
+    // **ESTA LÍNEA DEBE SER AJUSTADA MANUALMENTE SEGÚN LA RESPUESTA JSON DE LA API.**
     // *************************************************************************
     
-    // Dejo el ejemplo, pero esta es la línea que DEBES AJUSTAR después de ver la consola:
+    // Dejo la estructura más común como fallback, ajusta esto si el JSON es diferente:
     const processedImageURL = result.data?.processed_image_url || result.image_url || null; 
 
     if (processedImageURL) {
@@ -152,7 +156,7 @@ const sendPhotoToApi = async (photo: CapturedPhoto) => {
         photo.isProcessed = true;
         cameraStatus.value = `¡Foto ${photo.id} procesada con éxito (Cabello ${HAIR_COLOR})!`;
     } else {
-        throw new Error("La API respondió OK, pero no se encontró la URL de la imagen procesada. Revisa el log '[DEBUG] Respuesta de la API...' en la consola y ajusta la variable 'processedImageURL'.");
+        throw new Error("La API respondió OK (200), pero no se encontró la URL de la imagen procesada. Revisa el log '[DEBUG] Respuesta de la API...' en la consola y ajusta la variable 'processedImageURL'.");
     }
     
   } catch (err: any) {
