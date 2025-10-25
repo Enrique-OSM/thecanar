@@ -32,7 +32,8 @@ const error = ref<string | null>(null);
 // Configuración de la API usando variables de entorno
 // Usamos as string para asegurar que TypeScript acepta el valor de import.meta.env
 const YOUCAM_API_KEY = (import.meta.env.VITE_SECRET_API_KEY as string) || ''; 
-const YOUCAM_ENDPOINT = import.meta.env.VITE_API_URL || "https://youcam-ai-hair-color.p.rapidapi.com/haircolor"; 
+// Using the proxied endpoint to avoid CORS
+const YOUCAM_ENDPOINT = '/api/v1/haircolor';
 
 // ***************************************************************
 // ** AJUSTA ESTOS VALORES SEGÚN TU PROVEEDOR (ej. RapidAPI) **
