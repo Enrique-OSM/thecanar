@@ -7,19 +7,6 @@ import CameraComponent from './components/camara.vue'
 <template>
   <div class="min-h-screen bg-gray-50 p-8">
     
-    <!-- Parte superior, logos (la mantienes) -->
-    <div class="flex justify-center space-x-8 mb-12">
-      <a href="https://vite.dev" target="_blank">
-        <img src="/vite.svg" class="logo" alt="Vite logo" />
-      </a>
-      <a href="https://vuejs.org/" target="_blank">
-        <img src="./assets/vue.svg" class="logo vue" alt="Vue logo" />
-      </a>
-    </div>
-
-    <!-- Componente de ejemplo (lo mantienes) -->
-    <HelloWorld msg="Vite + Vue" class="mb-12"/>
-
     <!-- --- PASO 2: USAR EL COMPONENTE DE LA CÁMARA --- -->
     <CameraComponent />
 
