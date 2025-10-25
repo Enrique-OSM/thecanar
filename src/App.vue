@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import HelloWorld from './components/HelloWorld.vue'
 // PASO 1: Importar el componente de la cámara
 import CameraComponent from './components/camara.vue'
 </script>
