@@ -2,12 +2,6 @@
 import Camera from 'simple-vue-camera';
 import { ref, onBeforeUnmount } from 'vue';
 
-// Interfaz para las opciones de snapshot (aunque no la usamos directamente, es buena práctica)
-interface SnapshotOptions {
-  type?: string;
-  quality?: number;
-}
-
 // Interfaz para definir la estructura de las fotos capturadas
 interface CapturedPhoto {
   id: number;
@@ -34,17 +28,44 @@ const YOUCAM_API_KEY = (import.meta.env.VITE_SECRET_API_KEY as string) || '';
 
 
 // ***************************************************************
-// ** BLOQUE DE CONFIGURACIÓN CRÍTICO DE LA API (CORREGIDO) **
+// ** BLOQUE DE CONFIGURACIÓN CRÍTICO DE LA API **
 // ***************************************************************
 
-// 1. URL del Endpoint: AHORA USA EL PROXY LOCAL DE VITE (/api)
-//    La ruta completa es: /api + /s2s/v1.0/task/hair-color
-const YOUCAM_ENDPOINT = "/api/s2s/v1.0/task/hair-color"; 
+// 1. Endpoints basados en el análisis del flujo de la API:
+const FILE_ENDPOINT = "/api/s2s/v1.1/file/hair-color"; // Paso 1: Obtener URL de carga y file_id
+const TASK_ENDPOINT = "/api/s2s/v1.0/task/hair-color"; // Paso 3: Ejecutar tarea
 const HAIR_COLOR = 'blue'; 
+const POLLING_INTERVAL = 2000; // 2 segundos de espera entre sondeos
 
-// 2. Cabeceras de Autenticación (¡VERIFICAR EN LA DOCUMENTACIÓN DE YOUCAM!):
-//    Asumimos 'x-api-key', el estándar para APIs directas.
+// 2. Cabeceras de Autenticación: Usamos el header 'x-api-key'.
 const API_KEY_HEADER_NAME = "x-api-key"; 
+
+
+// ---------------------------------------------------------------------
+// FUNCIÓN AUXILIAR: Convierte Blob a Base64 (Promesa asíncrona)
+// (Mantenemos por consistencia, aunque no la usamos en el flujo de PUT)
+// ---------------------------------------------------------------------
+const blobToBase64 = (blob: Blob): Promise<string> => {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = reject;
+        reader.onloadend = () => {
+            const base64String = reader.result;
+            if (typeof base64String === 'string') {
+                const parts = base64String.split(',');
+                if (parts.length > 1) {
+                    const pureBase64 = parts[1]!; 
+                    resolve(pureBase64); 
+                } else {
+                    reject(new Error("Error de formato Base64: No se encontró el separador de datos."));
+                }
+            } else {
+                reject(new Error("Error al leer el Blob de la imagen. El resultado no es una cadena."));
+            }
+        };
+        reader.readAsDataURL(blob);
+    });
+};
 
 
 /**
@@ -60,12 +81,10 @@ const takePhoto = async () => {
   error.value = null;
 
   try {
-    // FIX: Se mantienen el 'as any' para evitar el error TS, pero se reintroducen 
-    // la resolución (640x480) para que la función de captura de la librería trabaje correctamente.
     const blob = await (cameraRef.value.snapshot as any)({
       width: 640, 
       height: 480, 
-      type: 'image/jpeg',
+      type: 'image/jpeg', // Usar JPEG para reducir el tamaño del archivo de subida
       quality: 0.9 
     }) as Blob; 
 
@@ -92,77 +111,245 @@ const takePhoto = async () => {
   }
 };
 
+
+// ---------------------------------------------------------------------
+// ORQUESTADOR DE TAREAS MULTI-PASO
+// ---------------------------------------------------------------------
+
 /**
- * Función CLAVE: Envía la foto a la API de YouCam para el cambio de color.
- * @param photo - La foto capturada que incluye el Blob
+ * PASO 1: Llama a /file/hair-color para obtener la URL de subida y el file_id.
+ * @param photo - El objeto de la foto capturada.
+ * @returns Un objeto con file_id y upload_url.
+ */
+const step1_getUploadUrlAndFileId = async (photo: CapturedPhoto) => {
+    // Payload requerido para el paso 1 (tipo de imagen y tamaño)
+    const payload = {
+        request_id: Math.floor(Math.random() * 1000000), 
+        // *** FIX: Encapsulamos la metadata del archivo en un array 'files' ***
+        files: [ 
+            {
+                // *** FIX CRÍTICO: Cambiamos 'file_type' a 'content_type' ***
+                content_type: "image/jpeg", 
+                file_size: photo.blob.size,
+                file_name: `image_${photo.id}.jpeg`
+            }
+        ]
+    };
+
+    const response = await fetch(FILE_ENDPOINT, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            [API_KEY_HEADER_NAME]: YOUCAM_API_KEY,
+        },
+        body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+        // Mejor manejo de errores:
+        const errorText = await response.text();
+        let errorMessage = response.statusText;
+        
+        try {
+             // 1. Intenta parsear JSON
+             const errorJson = JSON.parse(errorText);
+             errorMessage = errorJson.message || errorJson.error || errorJson.statusText || JSON.stringify(errorJson);
+        } catch (e) {
+             // 2. Si falla, usa el texto de la respuesta para obtener un fragmento útil
+             errorMessage = errorText.substring(0, 100); 
+        }
+        
+        throw new Error(`Paso 1 (Get URL) falló: ${response.status} - ${errorMessage}`);
+    }
+
+    const result = await response.json();
+    console.log("[DEBUG] Paso 1: URL de subida y File ID obtenidos.", result);
+    
+    // **Ajustar la extracción según la documentación de YouCam:**
+    // La respuesta debería devolver un array 'files' o un objeto 'data'
+    // Asumimos que la API devuelve los datos del archivo en result.files[0] o result.data.files[0]
+    const fileResult = result.files?.[0] || result.data?.files?.[0];
+
+    const fileId = fileResult?.file_id; 
+    const uploadUrl = fileResult?.upload_url;
+
+    if (!fileId || !uploadUrl) {
+         throw new Error("Paso 1: La API no devolvió file_id o upload_url en la estructura esperada (files[0]).");
+    }
+
+    return { fileId, uploadUrl };
+};
+
+/**
+ * PASO 2: Sube el Blob de la imagen a la URL pre-firmada obtenida en el Paso 1 (usando PUT).
+ * @param uploadUrl - URL pre-firmada para subir el archivo.
+ * @param blob - El objeto Blob de la imagen.
+ */
+const step2_uploadFile = async (uploadUrl: string, blob: Blob) => {
+    // NOTA: Usamos el BLOB directamente como cuerpo para PUT. 
+    // No se necesita JSON o FormData.
+    const response = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+            // Se debe establecer el tipo de contenido que se está subiendo.
+            'Content-Type': 'image/jpeg', 
+            // NO SE ENVÍAN cabeceras de API Key aquí (la URL está pre-firmada)
+        },
+        body: blob,
+    });
+
+    // En muchas APIs de carga, una respuesta 200 o 204 indica éxito.
+    if (response.status !== 200 && response.status !== 204) {
+        // La URL de subida puede devolver texto simple o un error XML/JSON
+        const errorText = await response.text(); 
+        throw new Error(`Paso 2 (Subida) falló: ${response.status}. Mensaje: ${errorText.substring(0, 100)}...`);
+    }
+    console.log("[DEBUG] Paso 2: Archivo subido exitosamente a la URL pre-firmada.");
+};
+
+/**
+ * PASO 3: Ejecuta la tarea de cambio de color usando el file_id.
+ * @param fileId - El ID del archivo subido.
+ * @returns El task_id para el sondeo.
+ */
+const step3_runTask = async (fileId: string) => {
+    // Payload requerido para la ejecución de la tarea (Task API)
+    const payload = {
+        request_id: Math.floor(Math.random() * 1000000), // request_id aleatorio
+        payload: {
+            file_sets: {
+                src_ids: [fileId] // El file_id del archivo subido
+            },
+            actions: [
+                {
+                    id: 0, // ID de acción genérico
+                    params: {
+                        hair_color: HAIR_COLOR 
+                    }
+                }
+            ]
+        }
+    };
+
+    const response = await fetch(TASK_ENDPOINT, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            [API_KEY_HEADER_NAME]: YOUCAM_API_KEY,
+        },
+        body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ message: response.statusText }));
+        throw new Error(`Paso 3 (Ejecutar Tarea) falló: ${response.status} - ${errorData.message}`);
+    }
+
+    const result = await response.json();
+    console.log("[DEBUG] Paso 3: Tarea iniciada. Task ID:", result.task_id);
+    
+    // **Ajustar la extracción según la documentación de YouCam:**
+    const taskId = result.task_id || result.data?.task_id; 
+    
+    if (!taskId) {
+         throw new Error("Paso 3: La API no devolvió un task_id.");
+    }
+    
+    return taskId;
+};
+
+/**
+ * PASO 4: Sondea (polling) el estado de la tarea hasta que termine.
+ * @param taskId - El ID de la tarea a sondear.
+ * @returns La URL de la imagen procesada.
+ */
+const step4_pollStatus = async (taskId: string): Promise<string> => {
+    cameraStatus.value = `Sondeando estado de la tarea (${taskId})...`;
+    
+    const statusUrl = `${TASK_ENDPOINT}?task_id=${taskId}`;
+    
+    // Función recursiva para el sondeo
+    const checkStatus = async (): Promise<string> => {
+        const response = await fetch(statusUrl, {
+            method: 'GET',
+            headers: {
+                [API_KEY_HEADER_NAME]: YOUCAM_API_KEY,
+            }
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({ message: response.statusText }));
+            throw new Error(`Paso 4 (Sondeo) falló: ${response.status} - ${errorData.message}`);
+        }
+
+        const result = await response.json();
+        const status = result.status || result.data?.status;
+        console.log(`[DEBUG] Paso 4: Estado actual: ${status}`);
+
+        if (status === 'FINISHED') {
+            // **AJUSTAR EXTRACCIÓN:** Esto es CRÍTICO, debes confirmar la ruta a la URL final
+            const processedUrl = result.file_url || result.data?.file_url || result.result?.file_url;
+            if (!processedUrl) {
+                throw new Error("Paso 4: La API no devolvió la URL de la imagen procesada en estado FINISHED.");
+            }
+            return processedUrl;
+        } 
+        
+        if (status === 'FAILED' || status === 'ERROR') {
+            throw new Error(`Paso 4: Tarea fallida. Mensaje: ${result.error_message || 'Desconocido'}`);
+        }
+        
+        // Si el estado es 'PENDING' o 'PROCESSING', esperamos y volvemos a sondear
+        cameraStatus.value = `Procesando... Esperando (${status})...`;
+        await new Promise(resolve => setTimeout(resolve, POLLING_INTERVAL));
+        return checkStatus(); // Llamada recursiva
+    };
+
+    return checkStatus();
+};
+
+
+/**
+ * Función ORQUESTADORA: Ejecuta el flujo completo de YouCam.
+ * @param photo - La foto capturada.
  */
 const sendPhotoToApi = async (photo: CapturedPhoto) => {
-  if (photo.isSending) return;
-
-  // Verificación de API Key 
-  if (!YOUCAM_API_KEY || YOUCAM_API_KEY.length < 10) { // Comprobación más robusta
-      error.value = "ERROR: La clave VITE_SECRET_API_KEY no está configurada o es inválida.";
+  if (photo.isSending || !YOUCAM_API_KEY || YOUCAM_API_KEY.length < 10) { 
+      if (!YOUCAM_API_KEY) error.value = "ERROR: Clave VITE_SECRET_API_KEY no configurada.";
       return;
   }
   
   photo.isSending = true;
   photo.processedUrl = null;
   photo.isProcessed = false;
-  
-  cameraStatus.value = `Preparando para enviar foto ${photo.id} a YouCam...`;
+  error.value = null; // Limpiar errores
 
-  // PASO 1: Crear FormData para la solicitud multipart
-  const formData = new FormData();
-  
-  // PASO 2: Adjuntar la imagen (el Blob) y el color
-  // Usamos 'image' como nombre de campo, debe coincidir con la documentación de YouCam.
-  formData.append('image', photo.blob, `user_photo_${photo.id}.jpeg`); 
-  formData.append('hair_color', HAIR_COLOR); 
+  let fileId = '';
+  let taskId = '';
 
   try {
-    console.log(`[DEBUG] Enviando POST a: ${YOUCAM_ENDPOINT}. Tipo de imagen: ${photo.blob.type}`);
-
-    // PASO 3: LLAMADA FETCH REAL 
-    // La URL de YouCam es ahora la ruta del proxy: /api/s2s/v1.0/task/hair-color
-    const response = await fetch(YOUCAM_ENDPOINT, {
-      method: 'POST',
-      body: formData, // FormData maneja las cabeceras Content-Type automáticamente
-      headers: {
-        // AUTENTICACIÓN: Usamos el nuevo header 'x-api-key'. ¡VERIFICAR!
-        [API_KEY_HEADER_NAME]: YOUCAM_API_KEY, 
-      }
-    });
+    // 1. Obtener URL de Carga y File ID
+    const { fileId: fid, uploadUrl } = await step1_getUploadUrlAndFileId(photo);
+    fileId = fid;
     
-    if (!response.ok) {
-        // Intenta obtener un mensaje de error detallado de la API
-        const errorData = await response.json().catch(() => ({ message: response.statusText || 'Error desconocido' }));
-        console.error(`[ERROR API] Estado: ${response.status}`, errorData);
-        throw new Error(`Error en la API: ${response.status} - ${errorData.message || 'Error desconocido'}`);
-    }
-    
-    const result = await response.json();
-    console.log("[DEBUG] Respuesta de la API recibida. ¡Busca la URL de la imagen!", result);
+    // 2. Subir el Archivo
+    await step2_uploadFile(uploadUrl, photo.blob);
 
-    // *************************************************************************
-    // PASO 4: EXTRAER LA URL DE LA IMAGEN PROCESADA
-    // **ESTA LÍNEA DEBE SER AJUSTADA MANUALMENTE SEGÚN LA RESPUESTA JSON DE LA API.**
-    // *************************************************************************
-    
-    // Dejo la estructura más común como fallback, ajusta esto si el JSON es diferente:
-    const processedImageURL = result.data?.processed_image_url || result.image_url || null; 
+    // 3. Ejecutar la Tarea
+    taskId = await step3_runTask(fileId);
 
-    if (processedImageURL) {
-        photo.processedUrl = processedImageURL;
-        photo.isProcessed = true;
-        cameraStatus.value = `¡Foto ${photo.id} procesada con éxito (Cabello ${HAIR_COLOR})!`;
-    } else {
-        throw new Error("La API respondió OK (200), pero no se encontró la URL de la imagen procesada. Revisa el log '[DEBUG] Respuesta de la API...' en la consola y ajusta la variable 'processedImageURL'.");
-    }
+    // 4. Sondear el Estado y Obtener URL
+    const processedUrl = await step4_pollStatus(taskId);
+
+    // Éxito:
+    photo.processedUrl = processedUrl;
+    photo.isProcessed = true;
+    cameraStatus.value = `¡Foto ${photo.id} procesada con éxito! (Cabello ${HAIR_COLOR})`;
     
   } catch (err: any) {
-    console.error("[ERROR] Fallo en la llamada Fetch:", err);
-    error.value = `Fallo al procesar foto ${photo.id}. Error: ${err.message || 'Desconocido'}. Revisa la consola.`;
-    cameraStatus.value = 'Fallo en procesamiento de YouCam.';
+    console.error("[ERROR] Fallo en el flujo de YouCam:", err);
+    error.value = `Fallo de procesamiento. Tarea/File ID: ${taskId || fileId}. Error: ${err.message || 'Desconocido'}.`;
+    cameraStatus.value = 'Flujo de YouCam fallido.';
   } finally {
     photo.isSending = false;
   }
