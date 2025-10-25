@@ -2,6 +2,12 @@
 import Camera from 'simple-vue-camera';
 import { ref, onBeforeUnmount } from 'vue';
 
+// Interfaz para las opciones de snapshot
+interface SnapshotOptions {
+  type?: string;
+  quality?: number;
+}
+
 // Interfaz para definir la estructura de las fotos capturadas
 interface CapturedPhoto {
   id: number;
@@ -13,7 +19,7 @@ interface CapturedPhoto {
 }
 
 // Referencia para acceder a los métodos de la cámara
-const cameraRef = ref<any | null>(null);
+const cameraRef = ref<InstanceType<typeof Camera> | null>(null);
 
 // ARRAY para almacenar el historial de fotos capturadas
 const capturedPhotos = ref<CapturedPhoto[]>([]);
@@ -41,7 +47,10 @@ const takePhoto = async () => {
 
   try {
     // 1. Capturar la foto como un Blob (asegúrate de que sea un PNG para mejor calidad)
-    const blob = await cameraRef.value.snapshot({ type: 'image/png' });
+    const blob = await cameraRef.value.snapshot({
+      width: 640,
+      height: 480
+    }) as Blob;
 
     if (blob) {
       // 2. Crear una URL temporal para el navegador
