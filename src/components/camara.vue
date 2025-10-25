@@ -23,34 +23,37 @@ const isLoading = ref(false);
 const cameraStatus = ref<string>('Esperando permiso para acceder a la cámara...');
 const error = ref<string | null>(null);
 
-// Configuración de la API usando variables de entorno
-const YOUCAM_API_KEY = (import.meta.env.VITE_SECRET_API_KEY as string) || ''; 
-
-
 // ***************************************************************
-// ** BLOQUE DE CONFIGURACIÓN CRÍTICO DE LA API **
+// ** CONFIGURACIÓN DE AUTENTICACIÓN Y ESTADO DEL TOKEN **
 // ***************************************************************
 
-// 1. Endpoints basados en el análisis del flujo de la API:
+// La API Key permanente ahora es el CLIENT_ID
+const YOUCAM_CLIENT_ID = (import.meta.env.VITE_SECRET_API_KEY as string) || ''; 
+const accessToken = ref<string | null>(null); // Guardará el token temporal (JWT)
+
+// 1. Endpoints basados en el análisis del flujo de la API (usan el proxy /api):
 const FILE_ENDPOINT = "/api/s2s/v1.1/file/hair-color"; // Paso 1: Obtener URL de carga y file_id
 const TASK_ENDPOINT = "/api/s2s/v1.0/task/hair-color"; // Paso 3: Ejecutar tarea
 const HAIR_COLOR = 'blue'; 
 const POLLING_INTERVAL = 2000; // 2 segundos de espera entre sondeos
 
-// 2. Cabeceras de Autenticación: Usamos el header 'x-api-key'.
-const API_KEY_HEADER_NAME = "x-api-key"; 
+// 2. Cabecera de Autenticación: Usamos el esquema Authorization: Bearer.
+const AUTH_HEADER_NAME = "Authorization"; 
+const AUTH_SCHEME = "Bearer "; // Esquema confirmado
 
 
 // ---------------------------------------------------------------------
 // FUNCIÓN AUXILIAR: Convierte Blob a Base64 (Promesa asíncrona)
-// (Mantenemos por consistencia, aunque no la usamos en el flujo de PUT)
 // ---------------------------------------------------------------------
 const blobToBase64 = (blob: Blob): Promise<string> => {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
+        
         reader.onerror = reject;
+        
         reader.onloadend = () => {
             const base64String = reader.result;
+
             if (typeof base64String === 'string') {
                 const parts = base64String.split(',');
                 if (parts.length > 1) {
@@ -65,6 +68,40 @@ const blobToBase64 = (blob: Blob): Promise<string> => {
         };
         reader.readAsDataURL(blob);
     });
+};
+
+
+/**
+ * @name getAccessToken
+ * @description 🚨 CRÍTICO: Esta función DEBE ser implementada en un servidor backend.
+ * Simularemos una obtención exitosa para continuar el flujo.
+ */
+const getAccessToken = async (): Promise<string> => {
+    // Si ya tenemos un token (para evitar la re-autenticación)
+    if (accessToken.value) {
+        return accessToken.value;
+    }
+
+    // El proceso real implica:
+    // 1. Encriptar client_id + timestamp con Secret Key (RSA X.509).
+    // 2. Llamar al endpoint /client/auth con client_id y el token encriptado.
+    // 3. Obtener el access_token temporal.
+
+    // *******************************************************************
+    // ⚠️ REEMPLAZAR SIMULACIÓN ⚠️
+    // Reemplaza esta simulación con una llamada a tu endpoint backend:
+    // const response = await fetch('/tu-backend/auth-youcam');
+    // const data = await response.json();
+    // return data.access_token;
+    // *******************************************************************
+    
+    console.warn("⚠️ Usando Token Simulado: Esta lógica debe ser implementada en el backend.");
+    await new Promise(resolve => setTimeout(resolve, 500)); 
+    
+    // Token ficticio, solo para probar la estructura Bearer en el frontend.
+    const dummyToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyZXF1ZXN0X2lkIjoxMjM0NTY3fQ.Z6sK0J8Q';
+    accessToken.value = dummyToken;
+    return dummyToken;
 };
 
 
@@ -84,7 +121,7 @@ const takePhoto = async () => {
     const blob = await (cameraRef.value.snapshot as any)({
       width: 640, 
       height: 480, 
-      type: 'image/jpeg', // Usar JPEG para reducir el tamaño del archivo de subida
+      type: 'image/jpeg', 
       quality: 0.9 
     }) as Blob; 
 
@@ -113,7 +150,7 @@ const takePhoto = async () => {
 
 
 // ---------------------------------------------------------------------
-// ORQUESTADOR DE TAREAS MULTI-PASO
+// ORQUESTRADOR DE TAREAS MULTI-PASO
 // ---------------------------------------------------------------------
 
 /**
@@ -122,13 +159,14 @@ const takePhoto = async () => {
  * @returns Un objeto con file_id y upload_url.
  */
 const step1_getUploadUrlAndFileId = async (photo: CapturedPhoto) => {
+    // ⚠️ OBTENER EL TOKEN ANTES DE CUALQUIER LLAMADA A LA API
+    const token = await getAccessToken();
+
     // Payload requerido para el paso 1 (tipo de imagen y tamaño)
     const payload = {
         request_id: Math.floor(Math.random() * 1000000), 
-        // *** FIX: Encapsulamos la metadata del archivo en un array 'files' ***
         files: [ 
             {
-                // *** FIX CRÍTICO: Cambiamos 'file_type' a 'content_type' ***
                 content_type: "image/jpeg", 
                 file_size: photo.blob.size,
                 file_name: `image_${photo.id}.jpeg`
@@ -140,22 +178,20 @@ const step1_getUploadUrlAndFileId = async (photo: CapturedPhoto) => {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            [API_KEY_HEADER_NAME]: YOUCAM_API_KEY,
+            // *** USANDO Authorization: Bearer ***
+            [AUTH_HEADER_NAME]: `${AUTH_SCHEME}${token}`, 
         },
         body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
-        // Mejor manejo de errores:
         const errorText = await response.text();
         let errorMessage = response.statusText;
         
         try {
-             // 1. Intenta parsear JSON
              const errorJson = JSON.parse(errorText);
              errorMessage = errorJson.message || errorJson.error || errorJson.statusText || JSON.stringify(errorJson);
         } catch (e) {
-             // 2. Si falla, usa el texto de la respuesta para obtener un fragmento útil
              errorMessage = errorText.substring(0, 100); 
         }
         
@@ -166,8 +202,6 @@ const step1_getUploadUrlAndFileId = async (photo: CapturedPhoto) => {
     console.log("[DEBUG] Paso 1: URL de subida y File ID obtenidos.", result);
     
     // **Ajustar la extracción según la documentación de YouCam:**
-    // La respuesta debería devolver un array 'files' o un objeto 'data'
-    // Asumimos que la API devuelve los datos del archivo en result.files[0] o result.data.files[0]
     const fileResult = result.files?.[0] || result.data?.files?.[0];
 
     const fileId = fileResult?.file_id; 
@@ -182,25 +216,17 @@ const step1_getUploadUrlAndFileId = async (photo: CapturedPhoto) => {
 
 /**
  * PASO 2: Sube el Blob de la imagen a la URL pre-firmada obtenida en el Paso 1 (usando PUT).
- * @param uploadUrl - URL pre-firmada para subir el archivo.
- * @param blob - El objeto Blob de la imagen.
  */
 const step2_uploadFile = async (uploadUrl: string, blob: Blob) => {
-    // NOTA: Usamos el BLOB directamente como cuerpo para PUT. 
-    // No se necesita JSON o FormData.
     const response = await fetch(uploadUrl, {
         method: 'PUT',
         headers: {
-            // Se debe establecer el tipo de contenido que se está subiendo.
             'Content-Type': 'image/jpeg', 
-            // NO SE ENVÍAN cabeceras de API Key aquí (la URL está pre-firmada)
         },
         body: blob,
     });
 
-    // En muchas APIs de carga, una respuesta 200 o 204 indica éxito.
     if (response.status !== 200 && response.status !== 204) {
-        // La URL de subida puede devolver texto simple o un error XML/JSON
         const errorText = await response.text(); 
         throw new Error(`Paso 2 (Subida) falló: ${response.status}. Mensaje: ${errorText.substring(0, 100)}...`);
     }
@@ -209,20 +235,19 @@ const step2_uploadFile = async (uploadUrl: string, blob: Blob) => {
 
 /**
  * PASO 3: Ejecuta la tarea de cambio de color usando el file_id.
- * @param fileId - El ID del archivo subido.
- * @returns El task_id para el sondeo.
  */
 const step3_runTask = async (fileId: string) => {
-    // Payload requerido para la ejecución de la tarea (Task API)
+    const token = await getAccessToken(); // Re-autenticación
+    
     const payload = {
-        request_id: Math.floor(Math.random() * 1000000), // request_id aleatorio
+        request_id: Math.floor(Math.random() * 1000000), 
         payload: {
             file_sets: {
-                src_ids: [fileId] // El file_id del archivo subido
+                src_ids: [fileId] 
             },
             actions: [
                 {
-                    id: 0, // ID de acción genérico
+                    id: 0, 
                     params: {
                         hair_color: HAIR_COLOR 
                     }
@@ -235,7 +260,7 @@ const step3_runTask = async (fileId: string) => {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            [API_KEY_HEADER_NAME]: YOUCAM_API_KEY,
+            [AUTH_HEADER_NAME]: `${AUTH_SCHEME}${token}`,
         },
         body: JSON.stringify(payload),
     });
@@ -248,7 +273,6 @@ const step3_runTask = async (fileId: string) => {
     const result = await response.json();
     console.log("[DEBUG] Paso 3: Tarea iniciada. Task ID:", result.task_id);
     
-    // **Ajustar la extracción según la documentación de YouCam:**
     const taskId = result.task_id || result.data?.task_id; 
     
     if (!taskId) {
@@ -260,20 +284,18 @@ const step3_runTask = async (fileId: string) => {
 
 /**
  * PASO 4: Sondea (polling) el estado de la tarea hasta que termine.
- * @param taskId - El ID de la tarea a sondear.
- * @returns La URL de la imagen procesada.
  */
 const step4_pollStatus = async (taskId: string): Promise<string> => {
     cameraStatus.value = `Sondeando estado de la tarea (${taskId})...`;
+    const token = await getAccessToken(); // Re-autenticación
     
     const statusUrl = `${TASK_ENDPOINT}?task_id=${taskId}`;
     
-    // Función recursiva para el sondeo
     const checkStatus = async (): Promise<string> => {
         const response = await fetch(statusUrl, {
             method: 'GET',
             headers: {
-                [API_KEY_HEADER_NAME]: YOUCAM_API_KEY,
+                [AUTH_HEADER_NAME]: `${AUTH_SCHEME}${token}`,
             }
         });
 
@@ -287,7 +309,6 @@ const step4_pollStatus = async (taskId: string): Promise<string> => {
         console.log(`[DEBUG] Paso 4: Estado actual: ${status}`);
 
         if (status === 'FINISHED') {
-            // **AJUSTAR EXTRACCIÓN:** Esto es CRÍTICO, debes confirmar la ruta a la URL final
             const processedUrl = result.file_url || result.data?.file_url || result.result?.file_url;
             if (!processedUrl) {
                 throw new Error("Paso 4: La API no devolvió la URL de la imagen procesada en estado FINISHED.");
@@ -299,10 +320,9 @@ const step4_pollStatus = async (taskId: string): Promise<string> => {
             throw new Error(`Paso 4: Tarea fallida. Mensaje: ${result.error_message || 'Desconocido'}`);
         }
         
-        // Si el estado es 'PENDING' o 'PROCESSING', esperamos y volvemos a sondear
         cameraStatus.value = `Procesando... Esperando (${status})...`;
         await new Promise(resolve => setTimeout(resolve, POLLING_INTERVAL));
-        return checkStatus(); // Llamada recursiva
+        return checkStatus(); 
     };
 
     return checkStatus();
@@ -311,18 +331,17 @@ const step4_pollStatus = async (taskId: string): Promise<string> => {
 
 /**
  * Función ORQUESTADORA: Ejecuta el flujo completo de YouCam.
- * @param photo - La foto capturada.
  */
 const sendPhotoToApi = async (photo: CapturedPhoto) => {
-  if (photo.isSending || !YOUCAM_API_KEY || YOUCAM_API_KEY.length < 10) { 
-      if (!YOUCAM_API_KEY) error.value = "ERROR: Clave VITE_SECRET_API_KEY no configurada.";
+  if (photo.isSending || !YOUCAM_CLIENT_ID || YOUCAM_CLIENT_ID.length < 10) { 
+      if (!YOUCAM_CLIENT_ID) error.value = "ERROR: La clave CLIENT_ID no está configurada.";
       return;
   }
   
   photo.isSending = true;
   photo.processedUrl = null;
   photo.isProcessed = false;
-  error.value = null; // Limpiar errores
+  error.value = null; 
 
   let fileId = '';
   let taskId = '';

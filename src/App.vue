@@ -1,14 +1,12 @@
 <script setup lang="ts">
-// PASO 1: Importar el componente de la cámara
-import CameraComponent from './components/camara.vue'
+// Mostrar la landing page principal (marketing) — reemplaza la vista landscape
+import LandingPage from './components/LandingPage.vue';
+
 </script>
 
 <template>
   <div class="min-h-screen bg-gray-50 p-8">
-    
-    <!-- --- PASO 2: USAR EL COMPONENTE DE LA CÁMARA --- -->
-    <CameraComponent />
-
+    <LandingPage />
   </div>
 </template>
 

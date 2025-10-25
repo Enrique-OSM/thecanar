@@ -1,21 +1,27 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-// La URL de la API que causó el error CORS
+// URLs for different services
 const YOUCAM_HOST = 'https://yce-api-01.perfectcorp.com'
+const AUTH_SERVICE = 'http://localhost:3000'
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [vue()],
   server: {
     proxy: {
-      // Cuando Vue pida '/api/', la redirigirá a YOUCAM_HOST
-      '/api': {
+      // Proxy for YouCam API endpoints (file and task operations)
+      '^/api/(?!auth)': {
         target: YOUCAM_HOST,
-        changeOrigin: true, // Esto es CRUCIAL para evitar CORS
-        secure: true,      // Para HTTPS
-        // Reescribimos la ruta para que '/api/' se elimine antes de enviarla a YouCam
+        changeOrigin: true,
+        secure: true,
         rewrite: (path) => path.replace(/^\/api/, '')
+      },
+      // Proxy for authentication service
+      '/api/auth': {
+        target: AUTH_SERVICE,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/auth/, '')
       }
     }
   }
